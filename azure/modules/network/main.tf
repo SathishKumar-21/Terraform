@@ -13,6 +13,14 @@ resource "azurerm_subnet" "app" {
   address_prefixes     = [var.app_subnet_prefix]
 }
 
+# AKS nodes. No custom NSG here: AKS manages an NSG on the node NICs itself.
+resource "azurerm_subnet" "aks" {
+  name                 = "aks-subnet"
+  resource_group_name  = var.resource_group_name
+  virtual_network_name = azurerm_virtual_network.this.name
+  address_prefixes     = [var.aks_subnet_prefix]
+}
+
 resource "azurerm_network_security_group" "app" {
   name                = "${var.name_prefix}-app-nsg"
   location            = var.location

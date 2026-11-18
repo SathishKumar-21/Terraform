@@ -23,6 +23,11 @@ variable "app_subnet_prefix" {
   type        = string
 }
 
+variable "aks_subnet_prefix" {
+  description = "CIDR for the AKS node subnet; must sit inside address_space"
+  type        = string
+}
+
 variable "ssh_allowed_cidr" {
   description = "Source CIDR allowed to SSH into the app subnet"
   type        = string
