@@ -2,20 +2,24 @@
 
 Flask app platform on Azure, built step by step: network → VM → ACR → AKS.
 
+Kubernetes manifests: [kubernetes/flask/aks](https://github.com/SathishKumar-21/kubernetes/tree/main/flask/aks) · App image: [docker/flask-app](https://github.com/SathishKumar-21/docker/tree/main/flask-app)
+
 ## Layout
 
 ```
-azure/
+azure-flask/
 ├── bootstrap/              State storage (tfstate-rg, storage account, container). Local state.
 ├── modules/                Reusable building blocks — no provider config, no hard-coded values
-│   ├── network/            VNet, app subnet, NSG (+ association)
+│   ├── network/            VNet, app-subnet + NSG, aks-subnet (AKS manages its own NSG)
 │   ├── vm/                 Public IP, NIC, Ubuntu VM (key-only SSH)
-│   └── platform/           Container registry (AKS next)
+│   ├── platform/           Container registry (ACR)
+│   └── aks/                AKS cluster (Azure CNI Overlay, BYO subnet) + AcrPull / Network Contributor roles
 └── environments/
     └── dev/                One root per component, each with its own state file
         ├── network/        Resource group + network module   → dev/network.tfstate
         ├── vm/             VM module (reads RG + subnet)      → dev/vm.tfstate
-        └── platform/       Platform module (reads RG)         → dev/platform.tfstate
+        ├── platform/       Platform module (reads RG)         → dev/platform.tfstate
+        └── aks/            AKS module (reads RG, subnet, ACR) → dev/aks.tfstate
 ```
 
 **Modules** say *what* to build. **Environments** say *where* and *with which values*
@@ -29,10 +33,16 @@ export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
 
 cd environments/dev/network && terraform init && terraform apply
 cd ../platform               && terraform init && terraform apply
+cd ../aks                    && terraform init && terraform apply   # costs money
 cd ../vm                     && terraform init && terraform apply   # optional, costs money
+
+az aks get-credentials -g flask-dev-rg -n flask-dev-aks   # then deploy manifests from the kubernetes repo
 ```
 
-Apply order: **bootstrap → network → platform / vm**. Destroy in reverse order.
+Apply order: **bootstrap → network → platform → aks / vm**. Destroy in reverse order.
+
+**Cost:** destroy the `aks` stack at the end of each session (`terraform destroy` in `environments/dev/aks`).
+Network and ACR are cheap and stay up.
 
 ## Conventions
 

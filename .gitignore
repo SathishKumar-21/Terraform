@@ -4,3 +4,16 @@
 crash.log
 override.tf
 override.tf.json
+
+# Saved plans can contain secrets in plain text
+*.tfplan
+
+# Secrets / credentials
+.env
+*.pem
+*.key
+kubeconfig*
+
+# Editor / OS
+.DS_Store
+.vscode/
