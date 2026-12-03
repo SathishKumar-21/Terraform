@@ -1,0 +1,12 @@
+# Dependabot: checks weekly and opens PRs. Not a workflow; its PRs trigger our workflows.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: / # scans .github/workflows/
+    schedule:
+      interval: weekly
+    groups:
+      actions: # all action bumps in one PR
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
