@@ -8,5 +8,8 @@ updates:
     groups:
       actions: # all action bumps in one PR
         patterns: ["*"]
+    ignore:
+      - dependency-name: "*" # majors can break the pipeline; upgrade those by hand
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: ci
