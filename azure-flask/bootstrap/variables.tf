@@ -25,3 +25,21 @@ variable "tags" {
     owner      = "sathish"
   }
 }
+
+variable "github_owner" {
+  description = "GitHub user/org that owns the Terraform repo"
+  type        = string
+  default     = "SathishKumar-21"
+}
+
+variable "github_owner_id" {
+  description = "Numeric GitHub owner ID (gh api users/OWNER --jq .id)"
+  type        = number
+  default     = 135797362
+}
+
+variable "terraform_repo_id" {
+  description = "Numeric ID of the Terraform repo (gh api repos/OWNER/Terraform --jq .id)"
+  type        = number
+  default     = 1438200466
+}
