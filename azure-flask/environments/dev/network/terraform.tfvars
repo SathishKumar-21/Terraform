@@ -1,4 +1,4 @@
-project           = "flask"
+project = "flask"
 environment       = "dev"
 owner             = "sathish"
 location          = "centralindia"
