@@ -2,24 +2,14 @@ name: terraform dev/network
 
 # PR  -> plan (read-only identity) + plan posted as a PR comment
 # main -> plan saved as artifact -> wait for approval (environment dev) -> apply that exact plan
+# No path filter on the trigger: the workflow runs on EVERY PR so the required check
+# (ci-ok) always reports. Path filtering happens in the `changes` job instead.
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "azure-flask/environments/dev/network/**"
-      - "azure-flask/modules/network/**"
-      - ".github/workflows/tf-dev-network.yml"
   push:
     branches: [main]
-    paths:
-      - "azure-flask/environments/dev/network/**"
-      - "azure-flask/modules/network/**"
-      - ".github/workflows/tf-dev-network.yml"
   workflow_dispatch:
-
-concurrency:
-  group: tf-dev-network # one run per stack at a time (the state lock would block a second one anyway)
-  cancel-in-progress: false
 
 env:
   TF_VERSION: "1.17.2" # same as local; state written by a newer Terraform can't be read by an older one
@@ -31,7 +21,31 @@ env:
   WORKDIR: azure-flask/environments/dev/network
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read      # git diff on push
+      pull-requests: read # list PR files via API
+    outputs:
+      network: ${{ steps.filter.outputs.network }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            network:
+              - "azure-flask/environments/dev/network/**"
+              - "azure-flask/modules/network/**"
+              - ".github/workflows/tf-dev-network.yml"
+
   plan:
+    needs: changes
+    # skipped = counts as passed for required checks; manual runs always plan
+    if: needs.changes.outputs.network == 'true' || github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: tf-dev-network # one Terraform job per stack at a time (state lock would block anyway)
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       id-token: write      # request the OIDC token
@@ -96,6 +110,9 @@ jobs:
   apply:
     needs: plan
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.plan.outputs.changes == 'true'
+    concurrency:
+      group: tf-dev-network
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: dev # pauses for your approval; OIDC sub becomes ...:environment:dev
     permissions:
@@ -124,3 +141,20 @@ jobs:
 
       - name: Apply exactly that plan
         run: terraform apply -no-color tfplan
+
+  # The ONLY required status check on main. always() = runs even when plan is skipped
+  # or failed; without it a failed plan would make this job "skipped" = counted as passed.
+  ci-ok:
+    needs: [changes, plan]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Gate
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "needs results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) echo "::error::a required job ended as '$r'"; exit 1 ;; esac
+          done
