@@ -12,3 +12,9 @@ Related repos:
 - [kubernetes](https://github.com/SathishKumar-21/kubernetes): manifests deployed to the AKS cluster built here
 
 State files are never committed. Remote state lives in Azure Storage (see `azure-flask/bootstrap`).
+
+## CI
+`.github/workflows/tf-dev-network.yml` runs on every PR to `main`:
+- `changes` decides whether Terraform files changed (`plan` is skipped otherwise)
+- `plan` posts the plan as a PR comment (read-only identity)
+- `ci-ok` is the single required check; on `main`, `apply` waits for approval in environment `dev`
