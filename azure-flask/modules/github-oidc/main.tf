@@ -27,4 +27,6 @@ resource "azurerm_role_assignment" "this" {
   principal_id                     = azurerm_user_assigned_identity.this.principal_id
   principal_type                   = "ServicePrincipal"
   skip_service_principal_aad_check = true
+  condition                        = each.value.condition # null = no condition (unchanged)
+  condition_version                = each.value.condition_version
 }
