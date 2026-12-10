@@ -113,6 +113,9 @@ jobs:
           echo "Run order: **$order** (dependencies first)" >> "$GITHUB_STEP_SUMMARY"
 
   # A stack runs when its own files change, or on a manual run that needs it.
+  # Manual runs ignore the path filter: with no "before" commit, paths-filter diffs the last commit
+  # of a shallow clone (no parent) and reports EVERY file as added -> every stack would match.
+  # So on workflow_dispatch the dropdown alone decides.
   # Workflow-only changes plan network alone (smoke test of the reusable workflow; network has no
   # dependencies, so it can always plan). apply_allowed: only its own files, or a manual run.
   network:
@@ -133,7 +136,7 @@ jobs:
     # network would skip platform too, and ci-ok would pass a never-planned change.
     if: >-
       !failure() && !cancelled() &&
-      (needs.changes.outputs.platform == 'true' ||
+      ((github.event_name != 'workflow_dispatch' && needs.changes.outputs.platform == 'true') ||
        (github.event_name == 'workflow_dispatch' && (inputs.stack == 'platform' || inputs.stack == 'aks')))
     uses: ./.github/workflows/_terraform-stack.yml
     permissions:
@@ -151,7 +154,7 @@ jobs:
     needs: [changes, network, platform] # reads the subnet (network) and ACR (platform)
     if: >-
       !failure() && !cancelled() &&
-      (needs.changes.outputs.aks == 'true' ||
+      ((github.event_name != 'workflow_dispatch' && needs.changes.outputs.aks == 'true') ||
        (github.event_name == 'workflow_dispatch' && inputs.stack == 'aks'))
     uses: ./.github/workflows/_terraform-stack.yml
     permissions:
