@@ -15,6 +15,12 @@ on:
         description: True only when this stack's own files changed (or a manual run)
         type: boolean
         default: false
+      requires:
+        description: |
+          Resources this stack reads with data sources, one per line:
+          "<stack that creates it>|<resource ID under the subscription>". Checked before init.
+        type: string
+        default: ""
 
 env:
   TF_VERSION: "1.17.2" # same as local; state written by a newer Terraform can't be read by an older one
@@ -48,6 +54,33 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
+
+      # Fail early with a clear message instead of a raw "data source not found" inside the plan.
+      - name: Azure login (for the dependency check)
+        if: inputs.requires != ''
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.TF_PLAN_CLIENT_ID }} # read-only identity: Reader is enough to look
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check dependencies exist
+        if: inputs.requires != ''
+        env:
+          REQUIRES: ${{ inputs.requires }}
+          STACK: ${{ inputs.stack }}
+        run: |
+          missing=0
+          while IFS='|' read -r owner rel; do
+            [ -z "$owner" ] && continue
+            if az resource show --ids "/subscriptions/$ARM_SUBSCRIPTION_ID/$rel" --only-show-errors > /dev/null 2>&1; then
+              echo "found: ${rel##*/} (from $owner)"
+            else
+              echo "::error title=Missing dependency::'${rel##*/}' not found. It is created by the '$owner' stack. Run 'terraform dev' manually with Stack to create = $owner, then re-run $STACK."
+              missing=1
+            fi
+          done <<< "$REQUIRES"
+          exit "$missing"
 
       - name: Init
         run: terraform init
