@@ -1,0 +1,184 @@
+name: terraform dev
+
+# Orchestrator for the dev Terraform stacks. Runs on EVERY PR (no trigger path filter) so the
+# single required check `ci-ok` always reports. The `changes` job decides what actually runs.
+# Apply order follows the data-source dependencies: network -> platform -> aks.
+# Not in CI on purpose: bootstrap (pipeline identities, local state) and cicd (creates trust rules).
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: # manual: create one stack; the stacks it depends on run first (in order)
+    inputs:
+      stack:
+        description: Stack to create
+        type: choice
+        options: [network, platform, aks]
+        default: network
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read      # git diff on push
+      pull-requests: read # list PR files via API
+    outputs:
+      network: ${{ steps.filter.outputs.network }}
+      platform: ${{ steps.filter.outputs.platform }}
+      aks: ${{ steps.filter.outputs.aks }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+      terraform: ${{ steps.filter.outputs.terraform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            network:
+              - "azure-flask/environments/dev/network/**"
+              - "azure-flask/modules/network/**"
+            platform:
+              - "azure-flask/environments/dev/platform/**"
+              - "azure-flask/modules/platform/**"
+            aks:
+              - "azure-flask/environments/dev/aks/**"
+              - "azure-flask/modules/aks/**"
+            workflows:
+              - ".github/workflows/terraform-dev.yml"
+              - ".github/workflows/_terraform-stack.yml"
+            terraform:
+              - "azure-flask/**/*.tf"
+              - "azure-flask/**/*.tfvars"
+
+  # Formatting once for the whole tree (also covers bootstrap/cicd/vm, which have no plan job).
+  fmt:
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true' || needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+      - name: Format check
+        run: terraform fmt -check -diff -recursive azure-flask # -diff: show the exact fix in the log
+
+  # Every CI stack, every time: code-only check, no Azure login, so it never fails because
+  # something is missing in Azure. One job definition -> one parallel copy per stack.
+  validate:
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true' || needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # no id-token: never talks to Azure
+    strategy:
+      fail-fast: false # one broken stack doesn't cancel the others; see them all in one run
+      matrix:
+        stack: [network, platform, aks]
+    defaults:
+      run:
+        working-directory: azure-flask/environments/dev/${{ matrix.stack }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+      - name: Init (no backend)
+        run: terraform init -backend=false # providers + modules only; no state, no credentials
+      - name: Validate
+        run: terraform validate -no-color
+
+  # Manual run: shows the run order at the top of the run page, so nobody is surprised that
+  # "aks" also runs network and platform.
+  summary:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Run order
+        env:
+          STACK: ${{ inputs.stack }}
+        run: |
+          case "$STACK" in
+            network)  order="network" ;;
+            platform) order="network → platform" ;;
+            aks)      order="network → platform → aks" ;;
+          esac
+          echo "### Creating: \`$STACK\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Run order: **$order** (dependencies first)" >> "$GITHUB_STEP_SUMMARY"
+
+  # A stack runs when its own files change, or on a manual run that needs it.
+  # Workflow-only changes plan network alone (smoke test of the reusable workflow; network has no
+  # dependencies, so it can always plan). apply_allowed: only its own files, or a manual run.
+  network:
+    needs: changes
+    if: needs.changes.outputs.network == 'true' || needs.changes.outputs.workflows == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/_terraform-stack.yml
+    permissions: # ceiling for the called jobs (they can't ask for more than this)
+      id-token: write
+      contents: read
+      pull-requests: write
+    with:
+      stack: network
+      apply_allowed: ${{ needs.changes.outputs.network == 'true' || github.event_name == 'workflow_dispatch' }}
+
+  platform:
+    needs: [changes, network] # reads network's RG -> runs after network (incl. its apply on main)
+    # !failure() && !cancelled(): still run when network was SKIPPED. Without it, a skipped
+    # network would skip platform too, and ci-ok would pass a never-planned change.
+    if: >-
+      !failure() && !cancelled() &&
+      (needs.changes.outputs.platform == 'true' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.stack == 'platform' || inputs.stack == 'aks')))
+    uses: ./.github/workflows/_terraform-stack.yml
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+    with:
+      stack: platform
+      apply_allowed: ${{ needs.changes.outputs.platform == 'true' || github.event_name == 'workflow_dispatch' }}
+      # "<stack that creates it>|<resource ID under the subscription>"; names match the stack's tfvars
+      requires: |
+        network|resourceGroups/flask-dev-rg
+
+  aks:
+    needs: [changes, network, platform] # reads the subnet (network) and ACR (platform)
+    if: >-
+      !failure() && !cancelled() &&
+      (needs.changes.outputs.aks == 'true' ||
+       (github.event_name == 'workflow_dispatch' && inputs.stack == 'aks'))
+    uses: ./.github/workflows/_terraform-stack.yml
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+    with:
+      stack: aks
+      apply_allowed: ${{ needs.changes.outputs.aks == 'true' || github.event_name == 'workflow_dispatch' }}
+      requires: |
+        network|resourceGroups/flask-dev-rg/providers/Microsoft.Network/virtualNetworks/flask-dev-vnet/subnets/aks-subnet
+        platform|resourceGroups/flask-dev-rg/providers/Microsoft.ContainerRegistry/registries/flaskdevacrsathish24
+
+  # The ONLY required status check on main. Adding a stack = add its job to `needs` here.
+  # always(): runs even when jobs are skipped or failed; without it a failure would make this
+  # job "skipped" = counted as passed.
+  ci-ok:
+    needs: [changes, fmt, validate, summary, network, platform, aks]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Gate
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "needs results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) echo "::error::a required job ended as '$r'"; exit 1 ;; esac
+          done

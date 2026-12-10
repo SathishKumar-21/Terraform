@@ -24,10 +24,12 @@ variable "github_subjects" {
 }
 
 variable "role_assignments" {
-  description = "Map of name => { scope, role } granted to the identity"
+  description = "Map of name => { scope, role, optional ABAC condition } granted to the identity"
   type = map(object({
-    scope = string
-    role  = string
+    scope             = string
+    role              = string
+    condition         = optional(string) # ABAC condition, e.g. limit which roles may be assigned
+    condition_version = optional(string) # "2.0" whenever condition is set
   }))
   default = {}
 }

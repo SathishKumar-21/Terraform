@@ -5,6 +5,37 @@
 locals {
   # GitHub immutable OIDC subject prefix: OWNER@owner_id/REPO@repo_id (case-sensitive).
   gh_terraform_repo = "repo:${var.github_owner}@${var.github_owner_id}/Terraform@${var.terraform_repo_id}"
+
+  # Roles the pipeline may hand out (built-in role definition GUIDs, same in every tenant).
+  # aks stack: AcrPull (kubelet -> ACR), Network Contributor (cluster identity -> subnet).
+  delegable_roles = join(", ", [
+    "7f951dda-4ed3-4680-a7ca-43fe172d538d", # AcrPull
+    "4d97b98b-1d4f-4787-a291-c67834d212e7", # Network Contributor
+  ])
+
+  # ABAC condition = "constrained delegation": write/delete of role assignments is
+  # allowed ONLY for the roles above. Without it, this identity could grant itself Owner.
+  rbac_admin_condition = <<-EOT
+    (
+     (
+      !(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})
+     )
+     OR
+     (
+      @Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_roles}}
+     )
+    )
+    AND
+    (
+     (
+      !(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})
+     )
+     OR
+     (
+      @Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.delegable_roles}}
+     )
+    )
+  EOT
 }
 
 # Read-only: used by PR plans and the plan step on main.
@@ -48,11 +79,18 @@ module "tf_apply" {
   }
 
   role_assignments = {
-    # Contributor can't create role assignments; add a constrained RBAC Administrator
-    # role later when the aks/cicd stacks move into the pipeline.
+    # Contributor: create/change resources, but NOT role assignments.
     contributor = {
       scope = data.azurerm_subscription.current.id
       role  = "Contributor"
+    }
+    # The aks stack creates 2 role assignments -> needs roleAssignments/write,
+    # limited by the condition to AcrPull + Network Contributor only.
+    rbac-admin-constrained = {
+      scope             = data.azurerm_subscription.current.id
+      role              = "Role Based Access Control Administrator"
+      condition         = local.rbac_admin_condition
+      condition_version = "2.0"
     }
     state = {
       scope = azurerm_storage_account.tfstate.id
