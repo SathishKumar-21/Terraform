@@ -47,6 +47,7 @@ jobs:
             workflows:
               - ".github/workflows/terraform-dev.yml"
               - ".github/workflows/_terraform-stack.yml"
+              - ".github/workflows/terraform-dev-destroy.yml"
             terraform:
               - "azure-flask/**/*.tf"
               - "azure-flask/**/*.tfvars"
