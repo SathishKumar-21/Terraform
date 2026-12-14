@@ -1,0 +1,69 @@
+name: terraform dev destroy
+
+# Manual teardown of the costly dev stacks, in REVERSE create order: aks -> platform.
+# Same reusable workflow as create, with destroy: true (plan -destroy -> approval -> apply).
+# network and bootstrap (tfstate-rg) are not offered: cheap/free, and tfstate-rg holds all state.
+# Shares the concurrency groups tf-dev-<stack> with create, so both never touch one stack at once.
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Stack to destroy
+        type: choice
+        options: [aks, platform]
+        default: aks
+      confirm:
+        description: Type the stack name again to confirm
+        type: string
+        required: true
+
+permissions: {} # each job asks for what it needs
+
+jobs:
+  # Stops a mis-click before any Azure login. Inputs go through env: (never ${{ }} inside run:).
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm and show order
+        env:
+          STACK: ${{ inputs.stack }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "$STACK" ]; then
+            echo "::error title=Not confirmed::typed '$CONFIRM', expected '$STACK'. Nothing was destroyed."
+            exit 1
+          fi
+          case "$STACK" in
+            aks)      order="aks" ;;
+            platform) order="aks → platform" ;;
+          esac
+          echo "### Destroying: \`$STACK\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Run order: **$order** (dependents first)" >> "$GITHUB_STEP_SUMMARY"
+
+  # Always first: aks reads the ACR, so it must go before platform. If aks is already gone,
+  # its plan shows no changes and the apply is skipped.
+  aks:
+    needs: guard
+    uses: ./.github/workflows/_terraform-stack.yml
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+    with:
+      stack: aks
+      apply_allowed: true
+      destroy: true
+
+  # Plain needs (no !failure()): if the aks destroy fails or is rejected, platform stays.
+  platform:
+    needs: aks
+    if: inputs.stack == 'platform'
+    uses: ./.github/workflows/_terraform-stack.yml
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+    with:
+      stack: platform
+      apply_allowed: true
+      destroy: true
