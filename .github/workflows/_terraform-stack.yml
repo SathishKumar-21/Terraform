@@ -73,17 +73,22 @@ jobs:
         env:
           REQUIRES: ${{ inputs.requires }}
           STACK: ${{ inputs.stack }}
+          EVENT: ${{ github.event_name }}
         run: |
+          # PR plans never apply, so a missing dependency is only a warning there (aks PRs stay
+          # mergeable while the ACR is destroyed to save cost). Before a real apply it's an error.
+          level=error; [ "$EVENT" = "pull_request" ] && level=warning
           missing=0
           while IFS='|' read -r owner rel; do
             [ -z "$owner" ] && continue
             if az resource show --ids "/subscriptions/$ARM_SUBSCRIPTION_ID/$rel" --only-show-errors > /dev/null 2>&1; then
               echo "found: ${rel##*/} (from $owner)"
             else
-              echo "::error title=Missing dependency::'${rel##*/}' not found. It is created by the '$owner' stack. Run 'terraform dev' manually with Stack to create = $owner, then re-run $STACK."
+              echo "::${level} title=Missing dependency::'${rel##*/}' not found. It is created by the '$owner' stack. Run 'terraform dev' manually with Stack to create = $owner before applying $STACK."
               missing=1
             fi
           done <<< "$REQUIRES"
+          [ "$level" = "warning" ] && exit 0
           exit "$missing"
 
       - name: Init
@@ -92,8 +97,25 @@ jobs:
       - name: Validate
         run: terraform validate -no-color
 
+      # Destroy only: an empty state means nothing to destroy, so stop green before plan (plan would
+      # still read every data source and fail if an upstream resource is already gone).
+      # Data sources are listed by `state list` too, so only managed resources are counted.
+      - name: Anything to destroy?
+        id: state
+        if: inputs.destroy
+        env:
+          STACK: ${{ inputs.stack }}
+        run: |
+          count=$(terraform state list | grep -vc '^data\.' || true)
+          echo "managed resources in state: $count"
+          if [ "$count" -eq 0 ]; then
+            echo "empty=true" >> "$GITHUB_OUTPUT"
+            echo "### Nothing to destroy: \`dev/${STACK}\` state has no resources" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Plan
         id: plan
+        if: steps.state.outputs.empty != 'true'
         env:
           STACK: ${{ inputs.stack }}
           DESTROY: ${{ inputs.destroy }}
