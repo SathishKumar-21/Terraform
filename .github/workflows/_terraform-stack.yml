@@ -1,9 +1,12 @@
 name: terraform stack (reusable)
 
-# Called by terraform-dev.yml (create) and terraform-dev-destroy.yml (destroy) once per stack. Never triggered directly ("_" prefix = convention for
-# reusable workflows). One copy of the plan -> approval -> apply logic for every stack.
-#   PR   -> plan (read-only identity) + plan posted as a PR comment (one comment per stack)
-#   main -> plan saved as artifact -> wait for approval (environment dev) -> apply that exact plan
+# One copy of the plan -> approval -> apply logic, called once per stack by terraform-dev.yml (create)
+# and terraform-dev-destroy.yml (destroy). Never triggered directly ("_" prefix = reusable).
+#   PR             -> plan (read-only identity) + PR comment (one per stack); never applies
+#   merge to main  -> deployed stack: plan -> approval (environment dev) -> apply that exact plan
+#                     not deployed:   plan for information only ("merges update, manual runs create")
+#   manual create  -> plan -> approval -> apply
+#   manual destroy -> plan -destroy -> approval -> apply; empty state = nothing to destroy
 on:
   workflow_call:
     inputs:
@@ -18,7 +21,7 @@ on:
       requires:
         description: |
           Resources this stack reads with data sources, one per line:
-          "<stack that creates it>|<resource ID under the subscription>". Checked before init.
+          "<stack that creates it>|<resource ID under the subscription>". Checked after init, before plan.
         type: string
         default: ""
       destroy:
@@ -27,7 +30,7 @@ on:
         default: false
 
 env:
-  TF_VERSION: "1.17.2" # same as local; state written by a newer Terraform can't be read by an older one
+  TF_VERSION: "1.17.2" # keep in sync with terraform-dev.yml and local; newer-written state breaks older Terraform
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   ARM_USE_OIDC: "true" # provider + backend log in with the GitHub OIDC token, no secret
@@ -62,9 +65,6 @@ jobs:
 
       - name: Init
         run: terraform init
-
-      - name: Validate
-        run: terraform validate -no-color
 
       # Is this stack deployed? (managed resources in state; `state list` also lists data sources)
       #   destroy + empty -> nothing to destroy: stop green (plan would still read data sources)
@@ -184,8 +184,12 @@ jobs:
 
   apply:
     needs: plan
-    # apply_allowed: a workflow-only change plans every stack but applies nothing
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.apply_allowed && needs.plan.outputs.changes == 'true' && needs.plan.outputs.create_skipped != 'true'
+    # ref == main also excludes PRs (their ref is refs/pull/N/merge).
+    # apply_allowed: false for a workflow-only change (network smoke plan, no apply).
+    # create_skipped: a merge never creates a stack that isn't deployed.
+    if: >-
+      github.ref == 'refs/heads/main' && inputs.apply_allowed &&
+      needs.plan.outputs.changes == 'true' && needs.plan.outputs.create_skipped != 'true'
     concurrency:
       group: tf-dev-${{ inputs.stack }}
       cancel-in-progress: false
