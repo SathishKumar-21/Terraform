@@ -86,6 +86,10 @@ jobs:
             else
               echo "::${level} title=Missing dependency::'${rel##*/}' not found. It is created by the '$owner' stack. Run 'terraform dev' manually with Stack to create = $owner before applying $STACK."
               missing=1
+              # Also into the plan comment/summary: annotations only show on the run page.
+              # shellcheck disable=SC2016  # backticks are Markdown code, not command substitution
+              printf '> [!WARNING]\n> Missing dependency: `%s` (created by the `%s` stack). Apply will fail until it exists.\n\n' \
+                "${rel##*/}" "$owner" >> "$RUNNER_TEMP/deps.md"
             fi
           done <<< "$REQUIRES"
           [ "$level" = "warning" ] && exit 0
@@ -133,6 +137,7 @@ jobs:
           terraform show -no-color tfplan > plan.txt
           {
             echo "<!-- tf-plan:${STACK} -->" # hidden marker: lets us find THIS stack's comment again
+            cat "$RUNNER_TEMP/deps.md" 2>/dev/null || true # preflight warnings, if any
             echo "### ${title}: \`dev/${STACK}\`"
             echo '```'
             head -c 60000 plan.txt
